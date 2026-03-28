@@ -324,10 +324,11 @@ function buildContinuousDates(latestDateStr, days) {
   });
 }
 
-function dateDiffInDays(latestStr, currentStr) {
-  const latest = new Date(`${latestStr}T00:00:00`);
-  const current = new Date(`${currentStr}T00:00:00`);
-  return Math.floor((latest - current) / (1000 * 60 * 60 * 24));
+function getYesterdayDateStr() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - 1);
+  return toDateKey(d);
 }
 
 function platformIconLabel(name) {
@@ -406,13 +407,31 @@ function formatTs(ts) {
 
 function toUiTopicReport(report) {
   const insights = Array.isArray(report?.insights) ? report.insights : [];
+  const briefs = Array.isArray(report?.articleBriefs) ? report.articleBriefs : [];
   return {
     date: `${report?.reportDate || ""}`.slice(0, 10),
     teaser: report?.overview || `${report?.platform || ""} · ${report?.keyword || ""}`,
     summary: report?.overview || "暂无分析概览",
     model: report?.model || "",
+    status: report?.status || "unknown",
+    errorText: report?.errorText || "",
+    analysisSource: report?.status === "success" ? "llm" : "fallback",
+    sourceItemCount: Number(report?.sourceItemCount || 0),
+    topItemCount: Number(report?.topItemCount || 0),
     hotspots: Array.isArray(report?.hotKeywords) ? report.hotKeywords : [],
-    topics: insights.map((item, idx) => ({
+    articleBriefs: briefs.slice(0, 3).map((item, idx) => ({
+      rank: idx + 1,
+      title: item?.title || `样本内容 ${idx + 1}`,
+      summary: item?.summary || "",
+      whySelected: item?.why_selected || item?.whySelected || "",
+      publishTime: item?.publish_time || "",
+      heat: Number(item?.heat || 0),
+      keyInfo: Array.isArray(item?.key_info) ? item.key_info : [],
+      keywords: Array.isArray(item?.keywords) ? item.keywords : [],
+      highlights: Array.isArray(item?.highlights) ? item.highlights : [],
+      sourceUrl: item?.source_url || ""
+    })),
+    topics: insights.slice(0, 3).map((item, idx) => ({
       title: item?.direction_title || item?.directionTitle || `方向 ${idx + 1}`,
       brief: item?.topic_brief || item?.topicBrief || "",
       reason: item?.why_now || item?.whyNow || "",
@@ -431,7 +450,6 @@ export default function Page() {
 
   const [platformFilter, setPlatformFilter] = useState("全部平台");
   const [contentQuickFilter, setContentQuickFilter] = useState("7");
-  const [topicWindow, setTopicWindow] = useState("7");
 
   const [newKeyword, setNewKeyword] = useState("");
   const [newKeywordPlatforms, setNewKeywordPlatforms] = useState([XHS_PLATFORM]);
@@ -481,6 +499,7 @@ export default function Page() {
   const [aiRunning, setAiRunning] = useState(false);
   const [aiRunPlatform, setAiRunPlatform] = useState(WECHAT_PLATFORM);
   const [aiRunKeyword, setAiRunKeyword] = useState("");
+  const [aiRunDate, setAiRunDate] = useState(getYesterdayDateStr());
 
   const activeCategory = useMemo(
     () => categories.find((item) => item.id === activeCategoryId) || categories[0],
@@ -515,11 +534,13 @@ export default function Page() {
   }, [activeCategory]);
 
   const latestContentDate = getLatestDate(activeCategory.contents);
-  const effectiveReports = useMemo(
-    () => (aiReportsRaw.length > 0 ? aiReportsRaw.map(toUiTopicReport) : activeCategory.reports),
-    [aiReportsRaw, activeCategory.reports]
-  );
+  const effectiveReports = useMemo(() => aiReportsRaw.map(toUiTopicReport), [aiReportsRaw]);
   const latestReportDate = getLatestDate(effectiveReports);
+  const reportAnchorDate = useMemo(() => {
+    const candidates = [latestReportDate, aiRunDate].filter(Boolean);
+    if (candidates.length === 0) return "";
+    return [...candidates].sort((a, b) => (a < b ? 1 : -1))[0];
+  }, [latestReportDate, aiRunDate]);
 
   const contentWindowDays = contentQuickFilter === "7" ? 7 : 30;
 
@@ -529,7 +550,7 @@ export default function Page() {
   );
 
   const [selectedDate, setSelectedDate] = useState(latestContentDate);
-  const [selectedReportDate, setSelectedReportDate] = useState(latestReportDate);
+  const [selectedReportDate, setSelectedReportDate] = useState(latestReportDate || getYesterdayDateStr());
 
   useEffect(() => {
     if (timelineDates.includes(selectedDate)) return;
@@ -537,8 +558,12 @@ export default function Page() {
   }, [timelineDates, selectedDate]);
 
   useEffect(() => {
-    setSelectedReportDate(latestReportDate);
-  }, [latestReportDate, activeCategoryId]);
+    if (latestReportDate) {
+      setSelectedReportDate(latestReportDate);
+      return;
+    }
+    setSelectedReportDate(aiRunDate);
+  }, [latestReportDate, activeCategoryId, aiRunDate]);
 
   useEffect(() => {
     const firstWechatKeyword = activeCategory.settings.keywords.find((kw) =>
@@ -575,6 +600,7 @@ export default function Page() {
     setAiAnalysisError("");
     setAiRunPlatform(WECHAT_PLATFORM);
     setAiRunKeyword(activeCategory.settings.keywords[0] || "");
+    setAiRunDate(getYesterdayDateStr());
   }, [activeCategoryId]);
 
   useEffect(() => {
@@ -736,16 +762,17 @@ export default function Page() {
         body: JSON.stringify({
           action: "run-daily",
           category_id: activeCategoryId,
+          target_date: aiRunDate,
           force: true
         })
       });
       const payload = await res.json();
       if (!res.ok || Number(payload?.code) !== 0) {
-        throw new Error(payload?.msg || "执行昨日分析失败");
+        throw new Error(payload?.msg || "执行所选日期分析失败");
       }
       await loadAiReports();
     } catch (error) {
-      setAiAnalysisError(error?.message || "执行昨日分析失败");
+      setAiAnalysisError(error?.message || "执行所选日期分析失败");
     } finally {
       setAiRunning(false);
     }
@@ -768,6 +795,7 @@ export default function Page() {
           category_id: activeCategoryId,
           platform: aiRunPlatform,
           keyword,
+          report_date: aiRunDate,
           force: true
         })
       });
@@ -788,6 +816,11 @@ export default function Page() {
     loadAiReports();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, activeCategoryId, aiRunPlatform, aiRunKeyword]);
+
+  useEffect(() => {
+    if (!aiRunDate) return;
+    setSelectedReportDate(aiRunDate);
+  }, [aiRunDate]);
 
   const timelinePoints = useMemo(() => {
     return timelineDates.map((date) => {
@@ -881,21 +914,13 @@ export default function Page() {
     });
   }, [xhsResult.list, xhsSelectedDate, contentQuickFilter]);
 
-  const reportDates = useMemo(() => buildContinuousDates(latestReportDate, 10), [latestReportDate]);
+  const reportDates = useMemo(() => buildContinuousDates(reportAnchorDate, 10), [reportAnchorDate]);
 
-  const activeReport = effectiveReports.find((item) => item.date === selectedReportDate) || effectiveReports[0];
-
-  const topicPool = useMemo(() => {
-    const days = Number(topicWindow);
-    if (!latestReportDate) return [];
-    return [...effectiveReports]
-      .filter((report) => {
-        const diff = dateDiffInDays(latestReportDate, report.date);
-        return diff >= 0 && diff < days;
-      })
-      .sort((a, b) => (a.date < b.date ? 1 : -1))
-      .flatMap((report) => report.topics.map((topic) => ({ ...topic, date: report.date })));
-  }, [effectiveReports, latestReportDate, topicWindow]);
+  const activeReport = effectiveReports.find((item) => item.date === selectedReportDate) || null;
+  const selectedTopics = useMemo(() => {
+    if (!activeReport) return [];
+    return Array.isArray(activeReport.topics) ? activeReport.topics.slice(0, 3) : [];
+  }, [activeReport]);
 
   async function loadWechatArticles(keyword = wxKeyword, page = 1, options = {}) {
     const kw = keyword.trim();
@@ -1102,9 +1127,8 @@ export default function Page() {
     setActiveCategoryId(id);
     setPlatformFilter("全部平台");
     setContentQuickFilter("7");
-    setTopicWindow("7");
     setSelectedDate(getLatestDate(next.contents));
-    setSelectedReportDate(getLatestDate(next.reports));
+    setSelectedReportDate(aiRunDate);
   }
 
   function updateSettings(updater) {
@@ -1780,8 +1804,15 @@ export default function Page() {
                     disabled={aiRunning}
                     className="rounded-lg border border-brand bg-brand px-3 py-1.5 text-xs text-white disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    {aiRunning ? "分析中..." : "分析前一天全部关键词"}
+                    {aiRunning ? "分析中..." : "分析所选日期全部关键词"}
                   </button>
+
+                  <input
+                    type="date"
+                    value={aiRunDate}
+                    onChange={(e) => setAiRunDate(e.target.value)}
+                    className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-700"
+                  />
 
                   <select
                     value={aiRunPlatform}
@@ -1835,7 +1866,10 @@ export default function Page() {
                       return (
                         <button
                           key={date}
-                          onClick={() => setSelectedReportDate(date)}
+                          onClick={() => {
+                            setSelectedReportDate(date);
+                            setAiRunDate(date);
+                          }}
                           className={`w-48 rounded-xl border p-3 text-left transition ${
                             active ? "border-brand bg-[#eef6f7]" : "border-gray-200 bg-[#faf8f3]"
                           }`}
@@ -1848,63 +1882,99 @@ export default function Page() {
                   </div>
                 </div>
 
-                {activeReport && (
-                  <article className="mt-6 rounded-xl border border-gray-200 bg-[#faf8f3] p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="text-2xl font-semibold text-gray-900">
-                        {activeReport.date} AI 分析报告（Top10 热门内容）
-                      </h4>
-                      <span className="text-sm font-medium text-brand">
-                        模型：{activeReport.model || "SiliconFlow · zai-org/GLM-5"}
-                      </span>
-                    </div>
-                    <p className="mt-3 text-base text-gray-600">{activeReport.summary}</p>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      {activeReport.hotspots.map((tag) => (
-                        <span key={tag} className="rounded-full bg-orange-100 px-3 py-1 text-sm font-medium text-orange-700">
-                          {tag}
-                        </span>
-                      ))}
-                    </div>
-                  </article>
+                {!activeReport && (
+                  <div className="mt-6 rounded-xl border border-dashed border-gray-300 bg-[#faf8f3] p-6 text-center text-sm text-gray-500">
+                    {selectedReportDate || aiRunDate} 暂无 AI 分析报告。请选择平台/关键词后点击“定向分析关键词”。
+                  </div>
                 )}
 
-                <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-lg font-semibold text-gray-900">选题汇总</h4>
-                  <div className="flex gap-2">
-                    {["7", "14", "30"].map((days) => (
-                      <button
-                        key={days}
-                        onClick={() => setTopicWindow(days)}
-                        className={`rounded-full border px-3 py-1 text-xs transition ${
-                          topicWindow === days
-                            ? "border-brand bg-brand text-white"
-                            : "border-gray-300 bg-white text-gray-600"
-                        }`}
-                      >
-                        近{days}天
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {activeReport && (
+                  <>
+                    <article className="mt-6 rounded-xl border border-gray-200 bg-[#faf8f3] p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-2xl font-semibold text-gray-900">
+                          {activeReport.date} Top{Math.max(1, activeReport.topItemCount || 0)} 内容分析报告
+                        </h4>
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-medium text-brand">
+                            模型：{activeReport.model || "SiliconFlow · zai-org/GLM-5"}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs ${
+                              activeReport.analysisSource === "llm"
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {activeReport.analysisSource === "llm" ? "AI分析已生效" : "回退结果"}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="mt-3 text-base text-gray-600">{activeReport.summary}</p>
+                      <p className="mt-1 text-xs text-gray-500">
+                        候选样本 {activeReport.sourceItemCount} 篇 · 入选分析 {activeReport.topItemCount} 篇
+                        {activeReport.errorText ? ` · 备注：${activeReport.errorText}` : ""}
+                      </p>
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        {(activeReport.hotspots || []).map((tag) => (
+                          <span key={tag} className="rounded-full bg-orange-100 px-3 py-1 text-sm font-medium text-orange-700">
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
 
-                <div className="mt-3 grid gap-3 md:grid-cols-2">
-                  {topicPool.length === 0 && (
-                    <div className="col-span-full rounded-xl border border-dashed border-gray-300 bg-[#faf8f3] p-6 text-center text-sm text-gray-500">
-                      暂无 AI 选题洞察。可点击“分析前一天全部关键词”或“定向分析关键词”生成报告。
-                    </div>
-                  )}
-                  {topicPool.map((topic, idx) => (
-                    <article key={`${topic.date}-${topic.title}-${idx}`} className="rounded-xl border border-gray-200 bg-white p-4">
-                      <p className="inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-500">{topic.date}</p>
-                      <h5 className="mt-2 text-base font-semibold text-gray-900">{topic.title}</h5>
-                      <p className="mt-2 text-sm text-gray-600">选题简介：{topic.brief}</p>
-                      <p className="mt-1 text-sm text-gray-600">为什么做：{topic.reason}</p>
-                      <p className="mt-1 text-sm text-gray-600">爆点：{topic.burst}</p>
-                      <p className="mt-1 text-sm text-gray-600">增长空间：{topic.growth}</p>
+                      <div className="mt-4 grid gap-3 md:grid-cols-3">
+                        {(activeReport.articleBriefs || []).length === 0 && (
+                          <div className="md:col-span-3 rounded-lg border border-dashed border-gray-300 bg-white p-4 text-sm text-gray-500">
+                            暂无 Top3 内容摘要
+                          </div>
+                        )}
+                        {(activeReport.articleBriefs || []).map((item, idx) => (
+                          <article key={`${item.title}-${idx}`} className="rounded-lg border border-gray-200 bg-white p-3">
+                            <p className="text-xs font-medium text-gray-500">样本 {item.rank || idx + 1}</p>
+                            <p className="mt-1 line-clamp-2 text-sm font-semibold text-gray-900">{item.title}</p>
+                            <p className="mt-1 line-clamp-3 text-xs text-gray-600">{item.summary}</p>
+                            {item.whySelected && <p className="mt-1 text-xs text-gray-600">入选原因：{item.whySelected}</p>}
+                            <p className="mt-2 text-xs text-gray-500">
+                              发布时间：{item.publishTime || "-"} · 热度：{item.heat || 0}
+                            </p>
+                            {item.sourceUrl && (
+                              <a
+                                href={item.sourceUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="mt-2 inline-flex text-xs font-medium text-brand hover:underline"
+                              >
+                                查看原文
+                              </a>
+                            )}
+                          </article>
+                        ))}
+                      </div>
                     </article>
-                  ))}
-                </div>
+
+                    <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-lg font-semibold text-gray-900">延展推荐选题（3条）</h4>
+                    </div>
+
+                    <div className="mt-3 grid gap-3 md:grid-cols-3">
+                      {selectedTopics.length === 0 && (
+                        <div className="col-span-full rounded-xl border border-dashed border-gray-300 bg-[#faf8f3] p-6 text-center text-sm text-gray-500">
+                          暂无选题方向，点击“定向分析关键词”可生成。
+                        </div>
+                      )}
+                      {selectedTopics.map((topic, idx) => (
+                        <article key={`${topic.title}-${idx}`} className="rounded-xl border border-gray-200 bg-white p-4">
+                          <h5 className="text-base font-semibold text-gray-900">{topic.title}</h5>
+                          <p className="mt-2 text-sm text-gray-600">选题简介：{topic.brief}</p>
+                          <p className="mt-1 text-sm text-gray-600">为什么做：{topic.reason}</p>
+                          <p className="mt-1 text-sm text-gray-600">亮点：{topic.burst}</p>
+                          <p className="mt-1 text-sm text-gray-600">增长空间：{topic.growth}</p>
+                        </article>
+                      ))}
+                    </div>
+                  </>
+                )}
               </section>
             )}
 
