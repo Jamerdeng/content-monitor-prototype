@@ -1,0 +1,13 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-[#f5f2eb] text-ink antialiased;
+  background-image: radial-gradient(#e9e4d8 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+button {
+  @apply outline-none;
+}
